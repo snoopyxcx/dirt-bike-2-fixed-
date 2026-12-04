@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Supermoto Dirt Bike Stunt Game</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      background-color: #1a1a2e;
+      color: #ffffff;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      overflow: hidden;
+    }
+    #hud {
+      position: absolute;
+      top: 20px;
+      left: 20px;
+      background: rgba(0, 0, 0, 0.6);
+      padding: 15px 20px;
+      border-radius: 10px;
+      border: 1px solid #444;
+      pointer-events: none;
+    }
+    h1 {
+      margin: 0 0 8px 0;
+      font-size: 20px;
+      color: #ff9f1c;
+    }
+    p {
+      margin: 4px 0;
+      font-size: 14px;
+    }
+    .key {
+      display: inline-block;
+      background: #333;
+      border: 1px solid #666;
+      border-radius: 4px;
+      padding: 2px 6px;
+      font-weight: bold;
+      color: #ffbf69;
+    }
+    #status {
+      margin-top: 10px;
+      font-size: 16px;
+      font-weight: bold;
+      color: #2ec4b6;
+    }
+    canvas {
+      border: 3px solid #333;
+      border-radius: 8px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+      background: linear-gradient(to bottom, #87CEEB 0%, #E0F6FF 100%);
+    }
+  </style>
+</head>
+<body>
+
+  <div id="hud">
+    <h1>Supermoto Track</h1>
+    <p><span class="key">↑</span> Accelerate &nbsp;|&nbsp; <span class="key">↓</span> Brake / Reverse</p>
+    <p><span class="key">←</span> Lean Back &nbsp;|&nbsp; <span class="key">→</span> Lean Forward</p>
+    <p><span class="key">I</span> Pop Wheelie &nbsp;|&nbsp; <span class="key">R</span> Reset Bike</p>
+    <div id="status">Score: 0 | Distance: 0m</div>
+  </div>
+
+  <canvas id="gameCanvas" width="1000" height="550"></canvas>
+
+  <script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const statusEl = document.getElementById('status');
+
+    // Input state
+    const keys = {};
+    window.addEventListener('keydown', (e) => {
+      keys[e.code] = true;
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
+        e.preventDefault();
+      }
+      if (e.code === 'KeyR') resetBike();
+    });
+    window.addEventListener('keyup', (e) => {
+      keys[e.code] = false;
+    });
+
+    // Physics constants
+    const GRAVITY = 0.45;
+    const ACCEL = 0.35;
+    const BRAKE = 0.4;
+    const MAX_SPEED = 16;
+    const FRICTION = 0.985;
+    const AIR_ROTATION_SPEED = 0.065;
+    const GROUND_BALANCE_SPEED = 0.045;
+
+    // Bike state
+    let bike = {};
+    let score = 0;
+    let wheelieTimer = 0;
+    let airTime = 0;
+    let crashed = false;
+
+    function resetBike() {
+      bike = {
+        x: 150,
+        y: 300,
+        vx: 0,
+        vy: 0,
+        angle: 0,
+        angularVelocity: 0,
+        wheelRadius: 18,
+        wheelbase: 54,
+        onGround: false
+      };
+      crashed = false;
+      wheelieTimer = 0;
+      airTime = 0;
+    }
+
+    resetBike();
+
+    // Supermoto track terrain generator (rolling hills, table-top jumps, whoops)
+    function getTerrainHeight(x) {
+      if (x < 300) return 420; // Starting flat straightaway
+      const nx = x - 300;
+      
+      // Combine sine waves to create supermoto jumps, rhythm sections, and landings
+      const bigJumps = Math.sin(nx * 0.0045) * 75;
+      const rhythmSection = Math.sin(nx * 0.015) * 22;
+      const steepKickers = Math.pow(Math.max(0, Math.sin(nx * 0.008)), 3) * 65;
+      
+      return 420 - bigJumps - rhythmSection - steepKickers;
+    }
+
+    function getTerrainSlope(x) {
+      const dx = 2;
+      const y1 = getTerrainHeight(x - dx);
+      const y2 = getTerrainHeight(x + dx);
+      return Math.atan2(y2 - y1, dx * 2);
+    }
+
+    function update() {
+      if (crashed) return;
+
+      // Throttle & Braking
+      if (keys['ArrowUp']) {
+        if (bike.onGround) {
+          bike.vx += ACCEL;
+        }
+      }
+      if (keys['ArrowDown']) {
+        if (bike.onGround) {
+          bike.vx -= BRAKE;
+        }
+      }
+
+      // Apply friction and clamp speed
+      bike.vx *= bike.onGround ? FRICTION : 0.995;
+      bike.vx = Math.max(-5, Math.min(MAX_SPEED, bike.vx));
+
+      // Apply gravity
+      bike.vy += GRAVITY;
+
+      // Move bike
+      bike.x += bike.vx;
+      bike.y += bike.vy;
+      if (bike.x < 50) {
+        bike.x = 50;
+        bike.vx = 0;
+      }
+
+      // Check ground contact for rear and front wheels
+      const rearX = bike.x - Math.cos(bike.angle) * (bike.wheelbase / 2);
+      const frontX = bike.x + Math.cos(bike.angle) * (bike.wheelbase / 2);
+      
+      const groundYCenter = getTerrainHeight(bike.x);
+      const slopeAngle = getTerrainSlope(bike.x);
+
+      // Ground collision check
+      if (bike.y + bike.wheelRadius >= groundYCenter) {
+        bike.y = groundYCenter - bike.wheelRadius;
+        
+        // Launch off jumps if moving fast over a downward slope
+        if (bike.vy > 0) {
+          const slopeVy = bike.vx * Math.tan(slopeAngle);
+          if (bike.vy > slopeVy + 2) {
+            // Landed from a jump
+            if (airTime > 25) {
+              score += Math.floor(airTime * 2);
+            }
+            airTime = 0;
+          }
+          bike.vy = slopeVy;
+        }
+        bike.onGround = true;
+      } else {
+        bike.onGround = false;
+        airTime++;
+      }
+
+      // Balance & Wheelie Mechanics
+      if (bike.onGround) {
+        // Wheelie button ('I' key)
+        if (keys['KeyI'] && bike.vx > 2) {
+          bike.angularVelocity -= 0.012;
+        }
+
+        // Arrow keys for balancing on ground
+        if (keys['ArrowLeft']) {
+          bike.angularVelocity -= 0.008;
+        }
+        if (keys['ArrowRight']) {
+          bike.angularVelocity += 0.008;
+        }
+
+        // Natural gravity pull toward the terrain slope when not wheelieing
+        const targetAngle = slopeAngle;
+        const angleDiff = bike.angle - targetAngle;
+
+        // If doing a wheelie (front wheel lifted between -15 deg and -75 deg)
+        if (angleDiff < -0.25 && angleDiff > -1.35) {
+          wheelieTimer++;
+          if (wheelieTimer % 5 === 0) {
+            score += 5;
+          }
+          // Slight forward pull from gravity when balancing a wheelie
+          bike.angularVelocity += 0.0035;
+        } else {
+          wheelieTimer = 0;
+          // Snap gently toward terrain angle if close to flat
+          if (!keys['KeyI'] && !keys['ArrowLeft']) {
+            bike.angularVelocity += (targetAngle - bike.angle) * 0.15;
+          }
+        }
+
+        bike.angularVelocity *= 0.85;
+        bike.angle += bike.angularVelocity;
+
+        // Check if rider looped out or crashed nose-first
+        if (angleDiff < -1.45 || angleDiff > 1.2) {
+          crashed = true;
+        }
+
+      } else {
+        // Mid-air pitch control with Left/Right arrows
+        if (keys['ArrowLeft']) {
+          bike.angle -= AIR_ROTATION_SPEED;
+        }
+        if (keys['ArrowRight']) {
+          bike.angle += AIR_ROTATION_SPEED;
+        }
+        bike.angularVelocity = 0;
+      }
+
+      // Update HUD
+      const distanceMeters = Math.max(0, Math.floor((bike.x - 150) / 15));
+      statusEl.textContent = `Score: ${score} | Distance: ${distanceMeters}m` + 
+        (wheelieTimer > 0 ? ' | WHEELIE!' : '');
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      const cameraX = bike.x - 250;
+
+      ctx.save();
+      ctx.translate(-cameraX, 0);
+
+      // Draw Track / Terrain
+      ctx.beginPath();
+      const startX = Math.floor(cameraX / 10) * 10;
+      const endX = startX + canvas.width + 20;
+      ctx.moveTo(startX, canvas.height);
+
+      for (let x = startX; x <= endX; x += 10) {
+        ctx.lineTo(x, getTerrainHeight(x));
+      }
+      ctx.lineTo(endX, canvas.height);
+      ctx.closePath();
+
+      // Dirt fill
+      ctx.fillStyle = '#8d5524';
+      ctx.fill();
+
+      // Supermoto Tarmac / Top Track Layer
+      ctx.beginPath();
+      for (let x = startX; x <= endX; x += 10) {
+        const y = getTerrainHeight(x);
+        if (x === startX) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.lineWidth = 8;
+      ctx.strokeStyle = '#333533';
+      ctx.stroke();
+
+      // Track distance markers
+      for (let x = Math.max(300, Math.floor(startX / 300) * 300); x <= endX; x += 300) {
+        const y = getTerrainHeight(x);
+        ctx.fillStyle = '#ff9f1c';
+        ctx.fillRect(x - 2, y - 35, 4, 35);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(x + 2, y - 35, 18, 12);
+      }
+
+      // Draw Dirt Bike & Rider
+      ctx.save();
+      ctx.translate(bike.x, bike.y);
+      ctx.rotate(bike.angle);
+
+      const halfBase = bike.wheelbase / 2;
+
+      // Rear & Front Wheels
+      [-halfBase, halfBase].forEach(offsetX => {
+        ctx.beginPath();
+        ctx.arc(offsetX, 0, bike.wheelRadius, 0, Math.PI * 2);
+        ctx.fillStyle = '#111';
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#555';
+        ctx.stroke();
+
+        // Rim
+        ctx.beginPath();
+        ctx.arc(offsetX, 0, bike.wheelRadius * 0.5, 0, Math.PI * 2);
+        ctx.strokeStyle = '#ff9f1c';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      });
+
+      // Forks & Swingarm
+      ctx.strokeStyle = '#ccc';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(-halfBase, 0);
+      ctx.lineTo(-5, -18);
+      ctx.lineTo(12, -26);
+      ctx.lineTo(halfBase, 0);
+      ctx.stroke();
+
+      // Bike Body / Plastics (Supermoto Orange/Red)
+      ctx.fillStyle = '#ff5400';
+      ctx.beginPath();
+      ctx.moveTo(-26, -22);
+      ctx.lineTo(0, -20);
+      ctx.lineTo(18, -28);
+      ctx.lineTo(6, -12);
+      ctx.lineTo(-14, -12);
+      ctx.closePath();
+      ctx.fill();
+
+      // Rider Torso & Legs
+      ctx.strokeStyle = '#2b2d42';
+      ctx.lineWidth = 6;
+      ctx.lineCap = 'round';
+ctx.beginPath();
+// Leg
+ctx.moveTo(-4, -12);
+ctx.lineTo(-8, -22);
+// Torso
+ctx.lineTo(-2, -40);
+// Arms holding handlebars
+ctx.lineTo(12, -28);
+ctx.stroke();
+// Rider Helmet
+ctx.beginPath();
+ctx.arc(-1, -47, 8, 0, Math.PI * 2);
+ctx.fillStyle = '#ffffff';
+ctx.fill();
+ctx.strokeStyle = '#ff5400';
+ctx.lineWidth = 2;
+ctx.stroke();
+// Visor
+ctx.fillStyle = '#111';
+ctx.fillRect(2, -50, 6, 4);
+ctx.restore();
+ctx.restore();
+// Crash Overlay
+if (crashed) {
+ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+ctx.fillRect(0, 0, canvas.width, canvas.height);
+ctx.fillStyle = '#ff5400';
+ctx.font = 'bold 48px sans-serif';
+ctx.textAlign = 'center';
+ctx.fillText('WIPEOUT!', canvas.width / 2, canvas.height / 2 - 15);
+ctx.fillStyle = '#ffffff';
+ctx.font = '20px sans-serif';
+ctx.fillText('Press R to restart on the track', canvas.width / 2, canvas.height / 2 + 25);
+}
+}
+function gameLoop() {
+update();
+draw();
+requestAnimationFrame(gameLoop);
+}
+gameLoop();
